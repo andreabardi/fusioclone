@@ -144,7 +144,9 @@ Input Trim (±12 dB) + O/L LED (+27 dBu)
 
 ---
 
-## 6. Contratto APVTS (Bozza v1)
+## 6. Contratto APVTS (bozza v1 superata)
+
+La tabella storica è sostituita dall’[Appendice A](#appendice-a). In caso di conflitto sui parametri prevale l’appendice.
 
 | Param ID | Tipo | Range / Valori | Default | Note |
 | :--- | :--- | :--- | :--- | :--- |
@@ -187,6 +189,42 @@ Input Trim (±12 dB) + O/L LED (+27 dBu)
 1. **Costanti di tempo e ratio di HF Comp / LMC:** non pubblicate nel manuale; richiedono misure di riferimento o calibrazione empirica.
 2. **Curva esatta di compensazione interna del Vintage Drive:** definire la funzione di bilanciamento al variare di `Drive` e `Density`.
 3. **Risposta di fase HF e isteresi del Transformer:** calibrare l'ordine del filtro all-pass/shelf e la soglia di *sag* LF.
-4. **Automazione `v1_hf_xover_or_mix`:** decidere se mantenere un parametro unico rimappato (coerenza pannello) o due parametri separati con *lock* in UI (igiene automazioni DAW).
+4. **Automazione HF/LMC (risolta):** `hf_comp_xover_khz` e `lmc_wet_dry_pct` conservano valori indipendenti. La modalità seleziona il parametro attivo.
 5. **Budget CPU e latenza PDC per `HQ`:** fissare i limiti massimi per singola istanza a 48/96 kHz.
 6. **Marchi e trade dress:** evitare loghi/nomi registrati SSL nei *binary* e nella UI di distribuzione.
+
+## Appendice A
+
+Contratto APVTS fornito dal committente, 22 dicembre 2026. Per revisioni basate su manuali o fonti SSL ufficiali, registrare data, pagina o URL, motivazione e impatto su preset e automazioni. Distinguere le specifiche hardware dalle scelte software.
+
+| Parameter ID (snake_case) | Tipo APVTS | Range / Valori | Default | Step / Skew | Smoothing / Note automazione |
+|---|---|---|---|---|---|
+| `input_trim_db` | AudioParameterFloat | -12.0 .. +12.0 dB | 0.0 | Step 0.1 (o continuo con detent 0.0) | SmoothedValue (20 ms); attivo anche in White Bypass |
+| `output_trim_db` | AudioParameterFloat | -12.0 .. +12.0 dB | 0.0 | Step 0.1 (o continuo con detent 0.0) | SmoothedValue (20 ms) |
+| `bypass_mode` | AudioParameterChoice | Off, Red (True), White (Post-Trim) | Off | Discrete | Crossfade breve (10–20 ms) per A/B senza click |
+| `meter_source_mode` | AudioParameterChoice | Auto, Input, Output | Auto | Discrete | In Auto, segue il bypass come da manuale |
+| `hpf_freq_hz` | AudioParameterChoice | OFF, 30, 40, 50 Hz | OFF | Discrete | Crossfade su cambio step (18 dB/oct, 3° ordine) |
+| `drive_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
+| `drive_amount` | AudioParameterFloat | 1.0 .. 11.0 | 1.0 | Step 0.1 | SmoothedValue + oversampling dedicato |
+| `drive_density` | AudioParameterFloat | 0.0 .. 1.0 (MIN..MAX) | 0.5 | Linear | Modula bias/pari-dispari e curva di gain coerente |
+| `analog_noise_enabled` | AudioParameterBool | false, true | false | Discrete | Off di default per non sporcare null test / THD |
+| `violet_eq_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
+| `violet_lf_freq_hz` | AudioParameterChoice | 30, 50, 70, 90 Hz | 50 | Discrete | Ricalcolo coefficienti con smoothing/crossfade |
+| `violet_lf_gain_db` | AudioParameterFloat | -9.0 .. +9.0 dB | 0.0 | Step 0.1 | SmoothedValue (20 ms), shelving fase minima |
+| `violet_hf_freq_khz` | AudioParameterChoice | 8, 12, 16, 20 kHz | 12 | Discrete | Ricalcolo coefficienti con smoothing/crossfade |
+| `violet_hf_gain_db` | AudioParameterFloat | -9.0 .. +9.0 dB | 0.0 | Step 0.1 | SmoothedValue (20 ms), shelving fase minima |
+| `hf_comp_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
+| `hf_comp_mode` | AudioParameterChoice | HF Comp, Stereo LMC | HF Comp | Discrete | Esplicito per DAW (evita ambiguità del tasto 5s) |
+| `hf_comp_threshold_db` | AudioParameterFloat | -24.0 .. +12.0 dB | 0.0 | Step 0.1 | SmoothedValue |
+| `hf_comp_xover_khz` | AudioParameterFloat | 3.0 .. 20.0 kHz | 15.0 | Skew 0.5 | Attivo in modalità HF Comp |
+| `lmc_wet_dry_pct` | AudioParameterFloat | 0.0 .. 100.0 % | 50.0 | Step 0.5 | Attivo in modalità Stereo LMC (parallelo) |
+| `hf_comp_listen` | AudioParameterBool | false, true | false | Discrete | Solo monitoraggio banda/sidechain (no print se non richiesto) |
+| `stereo_img_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
+| `stereo_width` | AudioParameterFloat | 0.0 .. 2.0 (1.0 = unity) | 1.0 | Linear | Matrice M/S con SmoothedValue |
+| `stereo_space_db` | AudioParameterFloat | -6.0 .. +6.0 dB | 0.0 | Step 0.1 | Shelf/tilt sul ramo Side |
+| `transformer_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle + oversampling dedicato |
+| `insert_routing` | AudioParameterChoice | Standard, Pre-EQ, M/S, M/S Pre-EQ | Standard | Discrete | Allineato a `docs/ssl_inserts.jpg`; PDC centralizzata |
+| `oversampling_mode` | AudioParameterChoice | Eco (2x), HQ (4x), Ultra (8x) | HQ (4x) | Discrete | Aggiorna setLatencySamples in prepareToPlay |
+| `ui_panel_brightness` | AudioParameterFloat | 0.2 .. 1.0 | 0.85 | Linear | Solo UI (sfondo grigio leggermente più chiaro del frontale) |
+
+Scelte di sviluppo: trim a passi di 0.1 dB. Nel diagramma `ssl_inserts.jpg`, la quarta posizione denominata `M/S Pre-EQ` nell’APVTS corrisponde all’insert M/S prima di Stereo Image. In M3, secondo §3.3, lo slot interno a latenza zero è vuoto e disattivato di default. Insert IN resta interno per preservare i 27 parametri dell’Appendice A. Definire in M4 l’esposizione del comando.

@@ -1,1 +1,136 @@
-# fusioclone
+# Fusioclone
+
+The stereo DSP chain runs in VST3 and Standalone. The resizable rack exposes
+27 parameters from [Appendix A](docs/specifica_di_progetto_clone_vst_ssl_fusion.md#appendice-a).
+Parameters persist in processor state. The draft `v1_*`
+IDs have been retired without preset or automation migration.
+`engine.inputPeak` and `engine.outputPeak` report the latest block's maximum absolute sample
+across both channels. A zero-length block reports zero.
+
+## Rack controls
+
+- **SAVE AS** writes a `.fusion` file. **LOAD** recalls parameters and Insert IN.
+  MIDI assignments stay with the host session when you change presets.
+- Route MIDI to the effect, select **MIDI LEARN**, click any of the 27 parameters
+  or Insert IN and move a controller. Each channel/CC pair controls one target.
+  Use **CANCEL** while waiting or **MIDI LEARN** then right-click a control to unmap it.
+  Select HF Comp or Stereo LMC before learning the shared crossover/mix position.
+  Use absolute CC values (0–127). The message thread applies the latest value
+  per target at 60 Hz. For sample-timed changes use host automation where supported.
+- Double-click a knob to reset it. Hold HF IN for 5 seconds to switch between
+  crossover and LMC mix. Hold INSERT for 2 seconds to switch stereo/M/S.
+  Hold BYPASS for 2 seconds to switch Red/White. REAR shows the routing reference.
+- In Gig Performer, scan **Andrea Bardi / Fusioclone** and connect both channels
+  in series. Disable host bypass and set rack BYPASS to Off. With a steady tone
+  and default settings, turn Output Trim to -12 dB. The header's sampled OUT
+  peak should drop 12 dB relative to IN. Check for parallel dry paths if the
+  downstream signal stays unchanged. INSERT alone has no effect with an empty slot.
+- Optional Windows Release binary test: `python tests/VstAudio.py` with NumPy
+  and Pedalboard installed. It exercises trims and five effect switches in a host.
+  Oversampling changes apply at the next audio preparation.
+
+## Windows x64 build
+
+Install Visual Studio with Desktop development with C++, a Windows SDK, Git
+and CMake 3.22 or newer with support for your Visual Studio version.
+The first configure downloads JUCE 8.0.8.
+
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release -V
+```
+
+Find both targets under `build/Fusioclone_artefacts/Release/` in `VST3/` and `Standalone/`.
+
+The panel suite checks preset recall, MIDI assignments, holds and rendering.
+Set `$env:FUSIOCLONE_CAPTURE='1'` before CTest to save PNGs in `build/`.
+The stress suite exercises 44.1/48/96 kHz, 32/128/1024 samples and 2x/4x/8x.
+Each configuration runs 256 switches covering all 32 combinations of five modules.
+Mean callback time measures throughput; it cannot guarantee glitch-free playback.
+
+## Repository
+
+```text
+fusioclone/
+├── CMakeLists.txt
+├── README.md
+├── STEP.MD               Milestone status and operational notes
+├── docs/                 Specification, manuals, routing diagram and URLs
+├── references/           Front and rear panel photographs
+├── tests/DspTests.cpp    Processor regression suite
+└── src/
+    ├── Parameters.h
+    ├── Parameters.cpp
+    ├── PluginProcessor.h
+    ├── PluginProcessor.cpp
+    ├── PluginEditor.cpp
+    ├── HoldButton.h
+    └── dsp/
+        ├── DspStage.h
+        ├── Colour.h
+        ├── Engine.h
+        └── Engine.cpp
+```
+
+## Milestones and acceptance checks
+
+Track progress and open decisions in [STEP.MD](STEP.MD).
+
+1. **Design and references.** Reconcile [the specification](docs/specifica_di_progetto_clone_vst_ssl_fusion.md)
+   with the [user guide](docs/Fusion_User_Guide_V1.4.0.pdf). Resolve the insert
+   and calibration questions below before freezing the host contract.
+   The [June 2023 brochure](docs/SSL%20Music%20Production%20Tools%20June%202023.pdf)
+   (PDF p. 12) establishes the analogue 2U format. Track measured behavior separately
+   from circuit hypotheses. No undocumented component list is assumed.
+2. **DSP core and tests.** Start with Vintage Drive: compare alias spectra at
+   2×, 4× and 8×, measure even/odd harmonics and gain across Density, and keep noise off.
+   Test the signal path in order: input trim, third-order HPF, Drive, minimum-phase
+   Violet shelves, HF compressor, M/S Image, independently oversampled Transformer
+   and output trim. Use `juce::SmoothedValue` for continuous changes and crossfade
+   filter steps. Prepare storage outside the audio callback. Verify latency,
+   allocation-free processing and block-size independence.
+3. **Routing, bypass and LMC.** Verify all four [insert paths](docs/ssl_inserts.jpg):
+   stereo before EQ or after HF compression; M/S before or after Image
+   (left = Mid, right = Side). Check against the [rear panel](references/SSL%20Fusion%20rear.jpg)
+   and SSL's [overview](https://www.solidstatelogic.com/products/fusion?tab=overview)
+   and [features](https://www.solidstatelogic.com/products/fusion?tab=features)
+   from [the URL list](docs/useful%20urls.md). Null-test Red against dry input
+   and White against the post-input-trim tap with latency compensation.
+   Check parallel Stereo LMC and DAW mode recall.
+4. **Front, rear and interactions.** Match the [front panel](references/SSL%20Fusion%20front.jpg)
+   with a slightly lighter background. Use the rear photo to check I/O labels.
+   Follow guide pp. 12, 14–15: hold HF IN for 5 seconds to switch HF/LMC
+   (yellow/white and blue/white), hold Insert for 2 seconds for blue M/S mode.
+   Check LED states, 3-second peak hold and input metering in bypass.
+5. **Release.** Validate VST3 in a Windows host and Standalone with audio hardware.
+   Check automation, preset recall, fixed HQ latency and real-time safety.
+   Review asset rights and omit SSL logos from distribution per the specification.
+
+## DSP validation and limits
+
+Quality changes take effect at the next `prepareToPlay`. Both nonlinear stages
+retain their delays in bypass. Appendix A's 2× Eco mode takes precedence over
+the zero-latency target in §3.3.
+
+| Mode | Delay (samples) | Selected aliases (dBc) |
+|---|---:|---:|
+| Eco 2× | 98 | -27.86 |
+| HQ 4× | 122 | -99.29 |
+| Ultra 8× | 130 | -93.95 |
+
+Windows x64 Release, 48 kHz, 11 kHz sine at 0.8 peak, Drive 11, Density 1,
+noise off. The test sums power at the folded third, fifth, seventh and ninth
+harmonics relative to the fundamental. Other aliases are outside this metric.
+The default HQ mode gave the lowest result for this stimulus.
+
+The suite also exercises rapid automation and block sizes from 1 to 513 at
+44.1, 48 and 96 kHz. The callback guard detects ordinary C++ `new` calls;
+native allocations and lock contention still need profiling.
+
+- Drive, compressor timing, Space and Transformer are provisional models pending hardware measurements.
+- Overload uses +18 dBu at 0 dBFS (§2.1), triggering above +9 dBFS after input trim. Confirm calibration against hardware.
+- `Engine::slot` accepts a zero-latency stereo callback installed while stopped.
+  `insertIn` defaults off and responds to INSERT and MIDI. The shipped targets leave the slot empty;
+  Appendix A exposes routing only. External send/return buses are absent.
+- HF Listen is suppressed when the host signals offline rendering. Disable it for real-time prints.
