@@ -4,6 +4,35 @@ Update this file when work starts, a blocker changes or an acceptance check pass
 Use **TBD** for planned work, **WP** for work in progress and **DONE** for completed, verified work.
 Record verification results before marking a milestone DONE.
 
+## 1.0.0 — Windows x64 stable (DONE)
+
+Steinberg 47/47, pluginval level 10, CTest 4/4 and audio regressions passed.
+See [release verification](README.md#windows-packaging-and-verification).
+
+## M5: Verify stereo Insert Send/Return (WP)
+
+Windows Release 0.4.1: `ctest --test-dir build -C Release -V` runs
+`DSP` and `InsertHost`. The latter loads the actual VST3 in JUCE, activates
+both auxiliary buses, restores INSERT on and sends isolated L/R impulses
+through a half-gain loop delayed by one 128-sample block. At 48 kHz HQ,
+each impulse reached Send at sample 46 and Output at 220 (46 + 128 + 46).
+The opposite channel stayed silent. DSP repeats with blocks 32/128/512
+and 2x/4x/8x (36/46/50 samples per leg). A +6 dB low shelf on DC verifies
+EQ before Send in Standard and after Return in PRE EQ. Send remained
+continuous through INSERT and Red/White bypass changes.
+
+Gig Performer 5.4.2 manual test: 4x4 pins visible, each Send channel passed
+audio separately. Zenoclone input meters tracked PRE EQ with boosted shelves.
+Send stayed active with INSERT off. Feeding Zenoclone independently confirmed
+Return selection and bypass with a 500 ms wet delay. Closing even one direct
+Return cable stopped signal at Zenoclone despite GP accepting the wiring.
+The user confirmed the full loop works via Global Rackspace.
+
+Next: measure added Global Rackspace latency against a dry impulse with
+Zenoclone at unity, 100% dry. Record sample rate, block size and quality.
+
+## Milestone status
+
 M5 follow-up: capped DSP scratch blocks at 1024 samples, removed the input
 meter copy and cleared stale activity on reset. Release CTest passed including
 8192-sample preparation at five rates. Eight 48 kHz VST3 renders matched

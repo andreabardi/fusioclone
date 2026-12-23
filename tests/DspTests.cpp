@@ -72,6 +72,7 @@ float error(const Signal& x, const Signal& y, int latency = 0, float g = 1)
 void driveTests()
 {
     PluginProcessor p;
+    check(p.getNumPrograms() == 1 && p.getProgramName(0).isNotEmpty(), "VST3 default program name");
     set(p, "drive_enabled", 1); set(p, "drive_amount", 11);
     double aliases[3]{};
     for (int q = 0; q < 3; ++q)
@@ -284,8 +285,86 @@ void automationTests()
         check(p.engine.driveLevel==0 && p.engine.reduction==0,"reset clears activity");
     }
 }
+void stereoLoop()
+{
+    PluginProcessor p;
+    auto layout=p.getBusesLayout();
+    layout.inputBuses.set(1,juce::AudioChannelSet::stereo());
+    layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+    check(p.setBusesLayout(layout),"stereo loop buses");
+    juce::MidiBuffer midi;
+    for(int q : {0,1,2})
+    for(int size : {32,128,512})
+    {
+        set(p,"oversampling_mode",float(q));
+        p.prepareToPlay(48000,size);
+        const int half=p.getLatencySamples()/2;
+        juce::AudioBuffer<float> b(4,size);
+        for(int route : {0,1})
+        for(int side : {0,1})
+        {
+            set(p,"insert_routing",float(route));
+            set(p,"bypass_mode",0);
+            set(p,"violet_eq_enabled",0);
+            p.engine.insertIn=true;
+            p.reset();
+            // Simulated external -6.02 dB effect with exactly one block of delay.
+            b.clear();
+            int send=-1, out=-1;
+            for(int start=0;start<2*size+2*half;start+=size)
+            {
+                b.clear(0,0,size); b.clear(1,0,size);
+                if(!start) b.setSample(side,0,.25f);
+                b.applyGain(.5f);
+                p.processBlock(b,midi);
+                bool exact=true;
+                for(int i=0;i<size;++i)
+                {
+                    if(b.getSample(side+2,i)!=0) send=start+i;
+                    if(b.getSample(side,i)!=0) out=start+i;
+                    exact &= b.getSample(side+2,i)==(start+i==half ? .125f : 0.f)
+                          && b.getSample(side,i)==(start+i==size+2*half ? .0625f : 0.f)
+                          && b.getSample(1-side,i)==0 && b.getSample(3-side,i)==0;
+                }
+                check(exact,"loop impulse, gain or stereo isolation");
+            }
+            if(!side && !route)
+                std::cout<<"loop block="<<size<<" send="<<send<<" return="<<out-send-size<<" total="<<out<<'\n';
+        }
+        set(p,"violet_eq_enabled",1);
+        set(p,"violet_lf_gain_db",6);
+        for(int route : {0,1})
+        {
+            set(p,"insert_routing",float(route));
+            p.engine.insertIn=false;
+            p.reset();
+            const float g=std::pow(10.f,.3f);
+            for(int state : {0,1,2,3,1,0})
+            {
+                p.engine.insertIn=state!=0;
+                set(p,"bypass_mode",float(state>1 ? state-1 : 0));
+                for(int start=0;start<8192;start+=size)
+                {
+                    for(int c=0;c<4;++c)
+                        std::fill_n(b.getWritePointer(c),size,.25f/(1<<c));
+                    p.processBlock(b,midi);
+                    if(state==0 && start<4096) continue;
+                    for(int c=0;c<2;++c)
+                    {
+                        const float tap=.25f/(1<<c)*(route ? 1.f : g);
+                        check(std::all_of(b.getReadPointer(c+2),b.getReadPointer(c+2)+size,
+                              [&](float s){return std::abs(s-tap)<.001f;}),"send discontinuity");
+                        const float expected=.25f/(1<<c)*(state==0 ? g : state==1 ? (route ? g : 1.f)*.25f : 1.f);
+                        if(start>=4096) check(std::abs(b.getSample(c,size-1)-expected)<.001f,"insert or bypass");
+                    }
+                }
+            }
+        }
+    }
+}
 void insertTests()
 {
+    stereoLoop();
     for (int mask=0;mask<4;++mask)
     {
         PluginProcessor host;

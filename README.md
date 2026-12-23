@@ -1,7 +1,18 @@
-# Fusioclone
+# Fusioclone 1.0.0
+
+First stable Windows x64 release. [Download the installer](https://github.com/andreabardi/fusioclone/raw/v1.0.0/Fusioclone-1.0.0-Win64-Setup.exe).
+Close audio hosts, run Setup as administrator and rescan VST3 plug-ins.
+The installer is unsigned. It installs the bundle in
+`C:\Program Files\Common Files\VST3` and the standalone app, licences and
+sources in `C:\Program Files\Fusioclone`. Uninstall via Windows Settings.
+Use the Microsoft Visual C++ v14 x64 Redistributable if the runtime is missing.
+
+Free software under [AGPLv3 only](LICENSE), without warranty to the extent
+permitted by law. See [notices and third-party rights](NOTICE.md).
 
 The stereo DSP chain runs in VST3 and Standalone. The resizable rack exposes
 27 parameters from [Appendix A](docs/specifica_di_progetto_clone_vst_ssl_fusion.md#appendice-a).
+The host also exposes Drive Makeup (±6 dB, default 0 dB).
 Parameters persist in processor state. The draft `v1_*`
 IDs have been retired without preset or automation migration.
 `engine.inputPeak` and `engine.outputPeak` report the latest block's maximum absolute sample
@@ -11,7 +22,8 @@ across both channels. A zero-length block reports zero.
 
 - **SAVE AS** writes a `.fusion` file. **LOAD** recalls parameters and Insert IN.
   MIDI assignments stay with the host session when you change presets.
-- **Factory presets** recalls [21 coloration recipes and Neutral](docs/SuggestedColoration.md).
+- **Factory presets** includes [21 coloration recipes and Neutral](docs/SuggestedColoration.md)
+  plus three Demo 180s drum settings: Violet, HF and Iron.
   Trims, bypass, insert and quality stay unchanged. Set bypass to Off to audition.
 - Route MIDI to the effect, select **MIDI LEARN**, click any of the 27 parameters
   or Insert IN and move a controller. Each channel/CC pair controls one target.
@@ -44,6 +56,29 @@ ctest --test-dir build -C Release -V
 ```
 
 Find both targets under `build/Fusioclone_artefacts/Release/` in `VST3/` and `Standalone/`.
+
+### Windows packaging and verification
+
+Run from the repository root after the Release build with Git, curl and
+Inno Setup 6 installed. For an offline rebuild, copy the installed Source
+directory to a writable folder, extract JUCE-8.0.8.zip into `build/_deps/juce-src`
+and pass `-DFETCHCONTENT_SOURCE_DIR_JUCE=<absolute-path-to-juce-src>` to CMake.
+Copy LICENSE, NOTICE.md and GPL-3.0.txt from the installation (the last
+into `build/`) and JUCE-8.0.8.zip into `build/` instead of downloading again.
+
+```powershell
+git -C build/_deps/juce-src archive --format=zip -o ../../JUCE-8.0.8.zip 8.0.8
+curl.exe -fsSL https://www.gnu.org/licenses/gpl-3.0.txt -o build/GPL-3.0.txt
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" FusiocloneSetup.iss
+```
+
+Version 1.0.0 names the VST3 program `Default`. Steinberg validator passed
+47/47 checks. JUCE exports both compatibility metadata formats; the validator
+prefers `moduleinfo.json`. Processing uses 32-bit samples. Pluginval passed
+at strictness 10, as did CTest (DSP, Panel, Stress, InsertHost), VstAudio,
+HardwareModel and StageResponse. Realtime.py matched commit `eb87661`
+bit for bit in eight render scenarios. Physical audio hardware and individual
+DAW configurations require separate checks.
 
 The panel suite checks preset recall, MIDI assignments, holds and rendering.
 Set `$env:FUSIOCLONE_CAPTURE='1'` before CTest to save PNGs in `build/`.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Fusioclone VERSION 0.4.1 LANGUAGES C CXX)
+project(Fusioclone VERSION 1.0.0 LANGUAGES C CXX)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -39,4 +39,11 @@ if(BUILD_TESTING)
     add_test(NAME DSP COMMAND FusiocloneTests)
     add_test(NAME Panel COMMAND FusiocloneTests panel)
     add_test(NAME Stress COMMAND FusiocloneTests stress)
+    if(WIN32)
+        add_executable(InsertHost tests/InsertHost.cpp)
+        target_compile_definitions(InsertHost PRIVATE JUCE_PLUGINHOST_VST3=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+        target_link_libraries(InsertHost PRIVATE juce::juce_audio_processors juce::juce_recommended_config_flags)
+        add_dependencies(InsertHost Fusioclone_VST3)
+        add_test(NAME InsertHost COMMAND InsertHost "$<TARGET_FILE:Fusioclone_VST3>")
+    endif()
 endif()
