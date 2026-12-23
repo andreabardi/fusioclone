@@ -131,8 +131,11 @@ struct VintageDrive final : Colour
             const float d = density.getNextValue();
             // Density adds small-signal gain while the saturated branch rounds peaks.
             const float middle = 4*d*(1-d);
-            const float k = .06f + (1.65f + 1.5f*middle)*a*(1+(1-a)*middle);
+            const float k = .06f + (1.65f + 1.5f*middle)*a*(1+(1-a)*middle)
+                            + 1.25f*a*a*middle;
             const float even = .34f*(1-d)*(1-d) + .065f*middle;
+            // Emphasise asymmetry at mix levels, taper it on saturated transients.
+            const float presence = .13f*a*(1-d*d);
             const float expansion = .10f*(1-d);
             const float makeup = 1+.35f*d;
             const float inverseK = 1/k;
@@ -145,11 +148,12 @@ struct VintageDrive final : Colour
                 const float t = std::tanh(k * x);
                 const float expanded = x*(1+expansion*t*t);
                 // Estimate generated H2/H3 from the waveshaper, never from input harmonics.
-                const float h2 = .5f*even*t;
+                const float asymmetry = even + presence*(1-t*t);
+                const float h2 = .5f*asymmetry*t;
                 // Include progressive flattening at high excitation in the LED estimate.
                 const float h3 = .25f*(expansion*(1-d)-d/3)*t*t*(1+d*t*t);
                 activity = std::max(activity,h2*h2+h3*h3);
-                x = makeup*(std::lerp(expanded,t*inverseK,d) + even*x*t);
+                x = makeup*(std::lerp(expanded,t*inverseK,d) + asymmetry*x*t);
                 if (hiss > 0)
                 {
                     seed = 1664525u * seed + 1013904223u;

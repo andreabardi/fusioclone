@@ -56,3 +56,8 @@ M2/M3: Windows x64 Release VST3 and Standalone built. CTest DSP passed 225 check
 See [measurements and limitations](README.md#dsp-validation-and-limits),
 [acceptance checks and reference links](README.md#milestones-and-acceptance-checks)
 and [Appendix A](docs/specifica_di_progetto_clone_vst_ssl_fusion.md#appendice-a).
+0.4.1: Stronger Vintage Drive excitation and level-dependent asymmetry.
+At 48 kHz, 1 kHz, −18 dBFS peak and 50% Density, H2–H9 THD measured
+0.057%, 3.268% and 5.914% at Drive 1/6/11. Prefer HQ: the two-tone
+mid-Density spectral residual against 192 kHz was −75.8 dB in Eco vs
+−94.2 dB in HQ. CTest, HardwareModel and StageResponse passed.

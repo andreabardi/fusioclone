@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Fusioclone VERSION 0.4.0 LANGUAGES C CXX)
+project(Fusioclone VERSION 0.4.1 LANGUAGES C CXX)
 
 include(FetchContent)
 FetchContent_Declare(JUCE

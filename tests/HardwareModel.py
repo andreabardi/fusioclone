@@ -92,7 +92,7 @@ for amount in (0,.5,1):
     thd = 100*np.linalg.norm(h[1:])/h[0]
     print("Drive",1+10*amount,"nominal THD %",round(thd,3),"gain dB",round(db(h[0])+18,3))
     assert abs(db(h[0])+18-db(1.175)) < .5
-    assert thd < .1 if amount == 0 else thd > 2.5*amount
+    assert thd < .1 if amount == 0 else thd > (3 if amount == .5 else 4.5)
 
 for d in (0,.25,.5,.75,1):
     y = render(sine(1000,.5), vintage_drive_in=1, drive=1, density=d)[0]
