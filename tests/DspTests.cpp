@@ -123,13 +123,14 @@ void bypassTests()
         {
             set(p, "bypass_mode", float(by)); p.reset();
             check(error(run(p,x), x, latency, by == 1 ? 1.f : std::pow(10.f,.3f)) < 1e-6f, "bypass null");
-            check(std::abs(p.engine.heldPeak[0].load() - .8f) < 1e-5, "auto input meter");
+            check(std::abs(p.engine.heldPeak[0].load() - .8f*(by==1 ? 1.f : std::pow(10.f,.3f))) < 1e-5, "auto bypass meter");
         }
         set(p, "oversampling_mode", float((q+1)%3));
         run(p,x);
         check(p.getLatencySamples() == latency, "dynamic latency");
     }
     set(p, "input_trim_db", 12);
+    set(p, "meter_source_mode", 1);
     p.reset();
     run(p, {{1, .2f}});
     check(p.engine.overload[0] == 1 && p.engine.overload[1] == 0, "overload calibration");
@@ -137,6 +138,22 @@ void bypassTests()
     check(p.engine.heldPeak[0] == 1, "peak hold early");
     run(p, Signal(1));
     check(p.engine.heldPeak[0] == 0, "peak hold late");
+    set(p,"drive_enabled",0);
+    set(p,"transformer_enabled",0);
+    set(p,"bypass_mode",0);
+    set(p,"output_trim_db",-6);
+    p.reset();
+    run(p,Signal(2048,{.2f,.1f}));
+    set(p,"meter_source_mode",2);
+    run(p,Signal(2048,{.2f,.1f}));
+    check(std::abs(p.engine.heldPeak[0]-.2f*std::pow(10.f,.3f))<1e-5f,"meter after output trim");
+    set(p,"meter_source_mode",1);
+    run(p,Signal(2048,{.2f,.1f}));
+    check(p.engine.heldPeak[0]==.2f && p.engine.heldPeak[1]==.1f,"clear output hold on input selection");
+    run(p,Signal(2048)); // Flush the delayed active path while still metering input.
+    set(p,"meter_source_mode",0);
+    run(p,Signal(2048));
+    check(p.engine.heldPeak[0]<.01f,"clear input hold on auto selection");
 }
 void linearTests()
 {
@@ -148,13 +165,13 @@ void linearTests()
     check(std::abs(response(20)/response(10)-8) < .2, "HPF slope");
     set(p,"hpf_freq_hz",0);
     set(p,"violet_eq_enabled",1); set(p,"violet_lf_gain_db",9);
-    check(response(10) > 2.6 && response(1000) < 1.02, "LF shelf");
+    check(response(10) > 2.6 && response(1000) < 1.06, "LF shelf");
     set(p,"violet_hf_gain_db",-9);
     check(response(21000) < .5, "HF shelf");
     set(p,"violet_eq_enabled",0); set(p,"stereo_img_enabled",1);
-    set(p,"stereo_width",0);
-    check(std::abs(response(1000)-.375) < 1e-5, "mono matrix");
-    set(p,"stereo_width",1); set(p,"stereo_space_db",6);
+    set(p,"stereo_width",-6);
+    check(std::abs(response(1000)-(.375+.625*std::pow(10.,-.3))) < 1e-5, "minimum width");
+    set(p,"stereo_width",0); set(p,"stereo_space_db",6);
     check(response(20) > 1.5 && response(5000) < 1.01, "side shelf");
     set(p,"stereo_img_enabled",0); set(p,"transformer_enabled",1);
     check(response(30) < response(1000), "transformer LF");
@@ -164,14 +181,32 @@ void compressorTests()
 {
     PluginProcessor p;
     p.prepareToPlay(48000,128);
-    set(p,"hf_comp_enabled",1); set(p,"hf_comp_threshold_db",-18);
+    set(p,"hf_comp_enabled",1); set(p,"hf_comp_threshold_db",-10);
     set(p,"hf_comp_xover_khz",3);
     check(bin(run(p,tone(10000)),10000) < .4, "HF reduction");
     p.reset();
     check(bin(run(p,tone(100)),100) > .79, "LF preservation");
+    p.reset();
+    run(p,tone(500));
+    check(p.engine.reduction.load()==0,"low mids should not trigger HF compression");
     set(p,"hf_comp_listen",1);
     p.reset();
     check(bin(run(p,tone(100)),100) < .05, "live listen");
+    for (int listen : {1,0})
+    {
+        set(p,"hf_comp_listen",float(listen));
+        set(p,"hf_comp_xover_khz",8);
+        set(p,"hf_comp_threshold_db",10);
+        p.reset();
+        const auto probe = tone(12000,.1f,48000);
+        const double open = bin(run(p,probe),12000);
+        set(p,"hf_comp_threshold_db",-10);
+        const double compressed = bin(run(p,probe),12000);
+        std::cout << "HF listen=" << listen << " threshold sweep dB="
+                  << 20*std::log10(compressed/open) << '\n';
+        check(open>.08 && compressed<.8*open,"HF threshold sweep");
+    }
+    set(p,"hf_comp_listen",1);
     p.setNonRealtime(true);
     p.reset();
     check(bin(run(p,tone(100)),100) > .79, "offline listen suppression");
@@ -195,7 +230,7 @@ void compressorTests()
 }
 void automationTests()
 {
-    for (double rate : {44100., 48000., 96000.})
+    for (double rate : {44100., 48000., 88200., 96000., 192000.})
     {
         PluginProcessor p;
         p.prepareToPlay(rate, 64);
@@ -223,24 +258,90 @@ void automationTests()
         const auto y = run(p,x,1);
         p.reset();
         check(error(y,run(p,x,513)) < 1e-5f, "full chain block independence");
+        p.prepareToPlay(rate,8192);
+        check(error(y,run(p,x,4096)) == 0, "offline chunking changes audio");
+        p.reset();
+        check(p.engine.driveLevel==0 && p.engine.reduction==0,"reset clears activity");
     }
 }
 void insertTests()
 {
+    for (int mask=0;mask<4;++mask)
+    {
+        PluginProcessor host;
+        auto buses=host.getBusesLayout();
+        buses.inputBuses.set(1,juce::AudioChannelSet::mono());
+        check(!host.setBusesLayout(buses),"reject mono return");
+        const auto stereo=juce::AudioChannelSet::stereo();
+        buses.inputBuses.set(1,mask&1 ? stereo : juce::AudioChannelSet::disabled());
+        buses.outputBuses.set(1,mask&2 ? stereo : juce::AudioChannelSet::disabled());
+        check(host.setBusesLayout(buses),"auxiliary layout");
+        host.prepareToPlay(48000,64);
+        juce::AudioBuffer<float> block(mask ? 4 : 2,513);
+        juce::MidiBuffer midi;
+        for (int route=0;route<4;++route)
+        for (bool enabled : {false,true})
+        {
+            host.engine.insertIn=enabled;
+            set(host,"insert_routing",float(route));
+            host.reset();
+            for (int ch=0;ch<block.getNumChannels();++ch)
+                std::fill_n(block.getWritePointer(ch),513,.5f/(1<<ch));
+            audio=true;
+            host.processBlock(block,midi);
+            audio=false;
+            const bool ms=route>=2;
+            const Pair expected=enabled && (mask&1) ? (ms ? Pair{.1875f,.0625f} : Pair{.125f,.0625f}) : Pair{.5f,.25f};
+            const Pair aux=mask&2 ? (ms ? Pair{.375f,.125f} : Pair{.5f,.25f}) : Pair{.125f,.0625f};
+            for(int c=0;c<2;++c)
+            {
+                check(block.getSample(c,512)==expected[c],"main after aux return");
+                if(mask) check(block.getSample(2+c,512)==aux[c],"send tap or read-only input");
+            }
+        }
+    }
     PluginProcessor p;
     p.prepareToPlay(48000,128);
     p.engine.slot = [](Pair x) noexcept -> Pair { return {x[1]*x[1], 0}; };
-    set(p,"stereo_img_enabled",1); set(p,"stereo_width",2);
+    set(p,"stereo_img_enabled",1); set(p,"stereo_width",6);
     set(p,"violet_eq_enabled",1); set(p,"violet_lf_gain_db",6);
     const Signal x(9600, {.5f,.25f});
-    check(std::abs(run(p,x).back()[0] - .625f*std::pow(10.f,.3f)) < .001, "insert off");
-    p.engine.insertIn = true;
     const float g = std::pow(10.f,.3f);
-    const float expected[]{1.5f*.0625f*g*g, 1.5f*.0625f*g, .0625f*g*g, .015625f*g*g};
+    check(std::abs(run(p,x).back()[0] - (.375f+.125f*g)*g) < .001, "insert off");
+    p.engine.insertIn = true;
+    const float expected[]{.5f*(1+g)*.0625f*g*g, .5f*(1+g)*.0625f*g, .015625f*g*g*g*g, .015625f*g*g};
     for (int j = 0; j < 4; ++j)
     {
         set(p,"insert_routing",float(j));
         check(std::abs(run(p,x).back()[0] - expected[j]) < .001, "insert position");
+    }
+    set(p,"stereo_img_enabled",0);
+    set(p,"violet_eq_enabled",0);
+    p.engine.slot = [](Pair v) noexcept -> Pair { return {v[0],-v[1]}; };
+    for (int j : {2,3})
+    {
+        set(p,"insert_routing",float(j));
+        const auto swapped = run(p,x).back();
+        check(swapped[0]==.25f && swapped[1]==.5f,"M/S Side inversion with Image out");
+    }
+    p.engine.slot = [](Pair) noexcept -> Pair { return {}; };
+    set(p,"hf_comp_enabled",1);
+    set(p,"hf_comp_threshold_db",-10);
+    set(p,"hf_comp_xover_khz",3);
+    for (int j : {0,1,2,3})
+    {
+        set(p,"insert_routing",float(j));
+        p.reset();
+        check(bin(run(p,tone(12000)),12000)==0,"silent insert return");
+        check((p.engine.reduction.load()>0)==(j!=1),"only stereo PRE precedes HF detector");
+    }
+    set(p,"input_trim_db",6);
+    set(p,"output_trim_db",-12);
+    for (int by : {1,2})
+    {
+        set(p,"bypass_mode",float(by));
+        p.reset();
+        check(error(run(p,x),x,p.getLatencySamples(),by==1 ? 1.f : g)<1e-6f,"bypass skips silent return");
     }
 }
 }
@@ -278,6 +379,13 @@ void panelTests()
     check(!p.engine.insertIn && p.getParameters()[0]->getValue()==0,"CC minimum");
     p.bindings[0]=0;
     check(p.loadPreset(temp.getFile()) && p.engine.insertIn && p.getParameters()[0]->getValue()==1 && !p.bindings[0],"preset recall");
+    auto legacy = p.parameters.copyState();
+    legacy.removeProperty("model",nullptr);
+    legacy.getChildWithProperty("id","stereo_width").setProperty("value",1,nullptr);
+    legacy.getChildWithProperty("id","hf_comp_threshold_db").setProperty("value",-24,nullptr);
+    temp.getFile().replaceWithText(legacy.toXmlString());
+    check(p.loadPreset(temp.getFile()) && p.parameters.getRawParameterValue("stereo_width")->load()==0
+          && p.parameters.getRawParameterValue("hf_comp_threshold_db")->load()==-10,"legacy preset migration");
     temp.getFile().replaceWithText("<Fusioclone/>");
     check(!p.loadPreset(temp.getFile()) && p.engine.insertIn,"reject incomplete preset");
     p.setStateInformation(state.getData(),int(state.getSize()));
@@ -306,6 +414,30 @@ void panelTests()
     panel=editor->getChildComponent(0);
     editor->setSize(1440,366);
     capture("front.png");
+    auto* menu=dynamic_cast<juce::ComboBox*>(panel->findChildWithID("factory"));
+    check(menu && menu->getNumItems()==22,"factory menu");
+    auto value=[&](const char* id){return p.parameters.getRawParameterValue(id)->load();};
+    set(p,"input_trim_db",-3);
+    auto probe=tone(15000,.67f);
+    auto bass=tone(60,.22f);
+    for(size_t i=0;i<probe.size();++i)
+        for(int c=0;c<2;++c) probe[i][c]+=bass[i][c];
+    auto neutral=run(p,probe,64);
+    for (int i=2;i<=22;++i)
+    {
+        menu->setSelectedId(i,juce::sendNotificationSync);
+        check(value("input_trim_db")==-3 && value("hf_comp_listen")==0,"factory recall");
+        auto wet=run(p,probe,64);
+        double delta=0;
+        for(size_t n=4800;n<wet.size();++n) delta+=std::abs(wet[n][0]-neutral[n][0]);
+        check(delta>.01,"factory preset must change audio");
+        if(i==10) check(value("hf_comp_threshold_db")==-3 && std::abs(value("hf_comp_xover_khz")-8)<.01,"de-esser");
+        if(i==11) check(value("stereo_width")==6 && std::abs(value("stereo_space_db")-9.6f)<.01,"pad");
+        if(i==19) check(value("hpf_freq_hz")==3 && value("transformer_enabled")==1,"lo-fi");
+    }
+    menu->setSelectedId(1,juce::sendNotificationSync);
+    check(std::abs(bin(run(p,probe,64),15000)-bin(neutral,15000))<.001,"neutral restore");
+    set(p,"input_trim_db",0);
     auto click=[&](juce::Component* c)
     {
         check(c && c->isVisible(),"visible control");
@@ -386,7 +518,7 @@ void stressTests()
 {
     using Clock=std::chrono::steady_clock;
     for (int q=0;q<3;++q)
-    for (int rate:{44100,48000,96000})
+    for (int rate:{44100,48000,88200,96000,192000})
     for (int size:{32,128,1024})
     {
         PluginProcessor p;
@@ -406,8 +538,8 @@ void stressTests()
             set(p,"hpf_freq_hz",float(i%4));
             set(p,"drive_amount",float(1+i%11));
             set(p,"violet_lf_gain_db",float(i%19-9));
-            set(p,"hf_comp_threshold_db",-20);
-            set(p,"stereo_width",float(i%3));
+            set(p,"hf_comp_threshold_db",float(i%21-10));
+            set(p,"stereo_width",float(i%13-6));
             p.engine.insertIn=i%3!=0;
             for (int j=0;j<size;++j)
             {

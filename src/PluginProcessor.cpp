@@ -6,7 +6,9 @@ namespace fusioclone
 {
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
-                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+                                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)
+                                      .withInput("Insert Return", juce::AudioChannelSet::stereo(), false)
+                                      .withOutput("Insert Send", juce::AudioChannelSet::stereo(), false)),
       parameters(*this, nullptr, "Fusioclone", createParameterLayout())
 {
     jassert(getParameters().size() == insertTarget);
@@ -15,7 +17,11 @@ PluginProcessor::PluginProcessor()
 
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layout) const
 {
-    return layout.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
+    const auto validAux = [](const auto& buses) {
+        return buses.size()==2 && (buses[1].isDisabled() || buses[1]==juce::AudioChannelSet::stereo());
+    };
+    return validAux(layout.inputBuses) && validAux(layout.outputBuses)
+        && layout.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
         && layout.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
@@ -48,7 +54,9 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
     midi.clear();
     engine.offline = isNonRealtime();
-    engine.process(juce::dsp::AudioBlock<float>(buffer));
+    const bool aux = buffer.getNumChannels() >= 4;
+    engine.process(juce::dsp::AudioBlock<float>(buffer),
+                   aux && getTotalNumInputChannels()==4, aux && getTotalNumOutputChannels()==4);
 }
 
 void PluginProcessor::applyMidi()
@@ -69,9 +77,39 @@ void PluginProcessor::applyMidi()
     }
 }
 
+static juce::ValueTree upgrade(juce::ValueTree tree)
+{
+    if (tree.isValid() && !tree.hasProperty("model"))
+    {
+        for (auto child : tree)
+        {
+            if (!child.hasProperty("value")) continue;
+            const auto id = child["id"].toString();
+            const auto text = child["value"].toString().toStdString();
+            float v{};
+            auto end = text.data()+text.size();
+            auto parsed = std::from_chars(text.data(), end, v);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(v)) return {};
+            if (id == "stereo_width")
+            {
+                if (v < 0 || v > 2) return {};
+                child.setProperty("value", juce::jlimit(-6.f,6.f,juce::Decibels::gainToDecibels(v)),nullptr);
+            }
+            if (id == "hf_comp_threshold_db")
+            {
+                if (v < -24 || v > 12) return {};
+                child.setProperty("value",v*(v<0 ? 10.f/24 : 10.f/12),nullptr);
+            }
+        }
+        tree.setProperty("model",2,nullptr);
+    }
+    return tree;
+}
+
 juce::ValueTree PluginProcessor::snapshot()
 {
     auto tree = parameters.copyState();
+    tree.setProperty("model",2,nullptr);
     tree.setProperty("insertIn", engine.insertIn.load(), nullptr);
     return tree;
 }
@@ -92,7 +130,7 @@ bool PluginProcessor::savePreset(const juce::File& file)
 bool PluginProcessor::loadPreset(const juce::File& file)
 {
     if (file.getSize() > 1024 * 1024) return false;
-    auto tree = juce::ValueTree::fromXml(file.loadFileAsString());
+    auto tree = upgrade(juce::ValueTree::fromXml(file.loadFileAsString()));
     if (!tree.hasType("Fusioclone") || tree.getNumChildren() != insertTarget) return false;
     for (auto* p : getParameters())
     {
@@ -129,7 +167,8 @@ void PluginProcessor::setStateInformation(const void* data, int size)
             for (int i = 0; i <= insertTarget; ++i)
                 bindings[i] = map ? map->getIntAttribute("p" + juce::String(i)) : 0;
             if (map) xml->removeChildElement(map, true);
-            restore(juce::ValueTree::fromXml(*xml));
+            auto tree = upgrade(juce::ValueTree::fromXml(*xml));
+            if (tree.isValid()) restore(tree);
         }
 }
 }

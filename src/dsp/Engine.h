@@ -6,6 +6,7 @@
 namespace fusioclone
 {
 using Pair = std::array<float, 2>;
+inline constexpr float calibration = 22.f; // dBu for a sine with unit peak
 
 struct Engine final : DspStage
 {
@@ -13,6 +14,7 @@ struct Engine final : DspStage
     ~Engine() override;
     void prepare(const juce::dsp::ProcessSpec&) override;
     void process(juce::dsp::AudioBlock<float>) noexcept override;
+    void process(juce::dsp::AudioBlock<float>, bool hasReturn, bool hasSend) noexcept;
     void reset() noexcept override;
     int getLatencySamples() const noexcept override;
 

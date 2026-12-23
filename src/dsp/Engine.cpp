@@ -38,27 +38,49 @@ struct HighPass
 
 struct Shelf
 {
-    Pole filters[4][2];
-    float k[4]{};
+    struct State { float band{}, low{}; } filters[4][2];
+    float k[4]{}, damping[4]{};
+    float cachedA{}, slope[4]{}, scale[4]{};
     Ramp weight[4], level;
-    void prepare(double rate, std::array<float, 4> frequencies)
+    void prepare(double rate, std::array<float, 4> frequencies, std::array<float,4> inverseQ)
     {
-        for (int j = 0; j < 4; ++j) k[j] = Pole::coefficient(rate, frequencies[j]);
+        for (int j = 0; j < 4; ++j)
+        {
+            k[j] = float(std::tan(juce::MathConstants<double>::pi * frequencies[j]/rate));
+            damping[j] = inverseQ[j];
+        }
     }
     void process(Pair& x, bool high) noexcept
     {
-        const float scale = level.getNextValue() - 1;
+        // TPT state-variable shelves. A is the midpoint amplitude gain.
+        const float A = level.getNextValue();
+        if (cachedA != A)
+        {
+            cachedA = A;
+            const float root = std::sqrt(A);
+            for (int j = 0; j < 4; ++j)
+            {
+                const float g = high ? k[j]*root : k[j]/root;
+                slope[j] = g;
+                scale[j] = 1/(1+g*(damping[j]+g));
+            }
+        }
         Pair sum{};
         for (int j = 0; j < 4; ++j)
         {
             const float w = weight[j].getNextValue();
+            const float g = slope[j], d = damping[j], norm = scale[j];
             for (int c = 0; c < 2; ++c)
             {
-                const float low = filters[j][c].low(x[c], k[j]);
-                sum[c] += w * (high ? x[c]-low : low);
+                auto& s = filters[j][c];
+                const float hp = (x[c]-s.low-(d+g)*s.band)*norm;
+                const float bp = s.band+g*hp, lp = s.low+g*bp;
+                s.band = 2*bp-s.band;
+                s.low = 2*lp-s.low;
+                sum[c] += w * (d*bp+(A+1)*(high ? hp : lp));
             }
         }
-        for (int c = 0; c < 2; ++c) x[c] += scale * sum[c];
+        for (int c = 0; c < 2; ++c) x[c] += (A-1)*sum[c];
     }
 };
 
@@ -70,17 +92,17 @@ struct Detector
         attack = float(std::exp(-1 / (rate*a)));
         release = float(std::exp(-1 / (rate*r)));
     }
-    float reduction(float level, float threshold, float slope) noexcept
+    float reduction(float level, float threshold, float slope, bool active) noexcept
     {
         env = std::lerp(level, env, level > env ? attack : release);
-        return env > threshold ? std::pow(threshold / env, slope) : 1.f;
+        return active && env > threshold ? std::pow(threshold / env, slope) : 1.f;
     }
 };
 
 struct Compressor
 {
     Detector hf, lmc;
-    Pole split[2];
+    Pole split[2], detectorLow[2], detectorReject[2];
     Ramp enabled, mode, threshold, crossover, wet, listen;
     float reduction{};
     Pair tick(Pair x, bool offline) noexcept
@@ -89,20 +111,32 @@ struct Compressor
         Pair band;
         for (int c = 0; c < 2; ++c) band[c] = x[c] - split[c].low(x[c], k);
         const float limit = threshold.getNextValue();
-        const float highGain = hf.reduction(peak(band), limit, .75f);
-        const float fullGain = lmc.reduction(peak(x), limit, .95f);
+        const auto balance = mode.getNextValue();
+        const float amount = enabled.getNextValue();
+        // Reject low-mid energy in the detector without changing the audio crossover.
+        Pair key;
+        for (int c=0; c<2; ++c)
+        {
+            const float hp = band[c]-detectorLow[c].low(band[c],k);
+            key[c] = hp-detectorReject[c].low(hp,k);
+        }
+        // Restore unity sensitivity at X-Over after three high-pass poles.
+        const float highGain = hf.reduction(2.828427f*peak(key), limit, .75f, amount>0 && balance<1);
+        const float fullGain = lmc.reduction(peak(x), limit, .95f, amount>0 && balance>0);
         const float mix = wet.getNextValue();
         const float monitor = listen.getNextValue();
+        if (amount == 0) return x; // Both envelopes and all ramps have advanced.
         Pair high, full;
         for (int c = 0; c < 2; ++c)
         {
             high[c] = x[c] + (highGain - 1) * band[c];
+            band[c] *= highGain;
             full[c] = x[c] * std::lerp(1.f, fullGain, mix);
         }
-        const auto balance = mode.getNextValue();
         reduction = std::max(reduction, 1.f - std::lerp(highGain, fullGain, balance));
-        return blend(x, blend(blend(high, band, offline ? 0.f : monitor), full, balance),
-                     enabled.getNextValue());
+        if (amount == 1 && balance == 0 && (offline || monitor == 0)) return high;
+        if (amount == 1 && balance == 1) return full;
+        return blend(x, blend(blend(high, band, offline ? 0.f : monitor), full, balance), amount);
     }
 };
 
@@ -116,7 +150,8 @@ struct Image
         auto ms = encode(x);
         ms[1] += (space.getNextValue() - 1) * side.low(ms[1], k);
         ms[1] *= width.getNextValue();
-        return blend(x, decode(ms), enabled.getNextValue());
+        const float mix = enabled.getNextValue();
+        return mix == 0 ? x : blend(x, decode(ms), mix);
     }
 };
 }
@@ -152,14 +187,17 @@ struct Engine::Impl
     Ramp trim, out, red, white, processed, eq, weights[4], slotMix;
     float slotTarget{};
     Delay raw, trimmed;
-    std::vector<Pair> reference, inputTap;
+    std::vector<Pair> reference;
     double rate{};
     int route{}, hold[2]{};
     Pair peaks{};
+    bool meteringInput{};
     bool initial = true;
+    bool pristine{}, ramping{};
 
-    void update(Engine& owner) noexcept
+    void update(Engine& owner, bool hasReturn) noexcept
     {
+        ramping = false;
         auto set = [&](Ramp& r, float v, bool colour = false)
         {
             if (initial)
@@ -168,6 +206,7 @@ struct Engine::Impl
                 r.setCurrentAndTargetValue(v);
             }
             else r.setTargetValue(v);
+            ramping |= r.isSmoothing();
         };
         set(trim, gain(input())); set(out, gain(output()));
         const int by = int(bypass());
@@ -181,7 +220,7 @@ struct Engine::Impl
         set(processed, float(by == 0));
         set(drive.enabled, driveIn(), true); set(iron.enabled, ironIn(), true);
         set(drive.drive, amount(), true); set(drive.density, density(), true); set(drive.noise, noise(), true);
-        set(eq, eqIn()); set(low.level, gain(lg())); set(high.level, gain(hg()));
+        set(eq, eqIn()); set(low.level, gain(.5f*lg())); set(high.level, gain(.5f*hg()));
         const int filter = int(hpf()), bass = int(lf()), treble = int(hf());
         auto retarget = [&](Ramp (&group)[4], int index)
         {
@@ -195,12 +234,13 @@ struct Engine::Impl
             set(low.weight[j], float(j == bass));
             set(high.weight[j], float(j == treble));
         }
-        set(comp.enabled, compIn()); set(comp.mode, mode()); set(comp.threshold, gain(limit()));
+        // Provisional detector reference: dial zero = +4 dBu.
+        set(comp.enabled, compIn()); set(comp.mode, mode()); set(comp.threshold, gain(limit()+4-calibration));
         set(comp.crossover, Pole::coefficient(rate, cross()*1000));
         set(comp.wet, wet()*.01f); set(comp.listen, listen());
-        set(image.enabled, imgIn()); set(image.space, gain(space())); set(image.width, width());
+        set(image.enabled, imgIn()); set(image.space, gain(space())); set(image.width, gain(width()));
         if (initial) route = int(routing());
-        slotTarget = owner.slot && owner.insertIn.load() ? 1.f : 0.f;
+        slotTarget = (hasReturn || owner.slot) && owner.insertIn.load() ? 1.f : 0.f;
         if (initial)
         {
             slotMix.reset(rate, .01);
@@ -209,7 +249,7 @@ struct Engine::Impl
         initial = false;
     }
 
-    Pair middle(Pair x, Engine& owner, int requested, bool offline) noexcept
+    Pair middle(Pair x, Engine& owner, int requested, bool offline, const Pair* returned, Pair* send) noexcept
     {
         // Change domains only at zero wet contribution.
         if (requested != route && slotMix.getCurrentValue() == 0) route = requested;
@@ -217,15 +257,20 @@ struct Engine::Impl
         const float mix = slotMix.getNextValue();
         auto insert = [&](int position)
         {
-            if (route != position || mix == 0 || !owner.slot) return;
-            const auto y = route >= 2 ? decode(owner.slot(encode(x))) : owner.slot(x);
-            x = blend(x, y, mix);
+            if (route != position) return;
+            const auto tap = route >= 2 ? encode(x) : x;
+            if (send) *send = tap;
+            if (mix == 0 || (!returned && !owner.slot)) return;
+            const auto y = returned ? *returned : owner.slot(tap);
+            x = blend(x, route >= 2 ? decode(y) : y, mix);
         };
         insert(1);
         auto filtered = x;
         low.process(filtered, false);
         high.process(filtered, true);
-        x = blend(x, filtered, eq.getNextValue());
+        const float eqMix = eq.getNextValue();
+        if (eqMix == 1) x = filtered;
+        else if (eqMix != 0) x = blend(x, filtered, eqMix);
         x = comp.tick(x, offline);
         insert(0); insert(3);
         x = image.tick(x);
@@ -245,19 +290,22 @@ void Engine::prepare(const juce::dsp::ProcessSpec& spec)
     auto& s = *impl;
     s.rate = spec.sampleRate;
     s.drive.quality = s.iron.quality = int(s.quality());
-    s.drive.prepare(spec);
-    s.iron.prepare(spec);
+    // Reuse the existing sub-block loop for large offline host buffers.
+    auto chunk = spec;
+    chunk.maximumBlockSize = std::min<juce::uint32>(spec.maximumBlockSize, 1024);
+    s.drive.prepare(chunk);
+    s.iron.prepare(chunk);
     s.raw.ring.resize(getLatencySamples());
     s.trimmed.ring.resize(getLatencySamples());
-    s.reference.resize(spec.maximumBlockSize);
-    s.inputTap.resize(spec.maximumBlockSize);
+    s.reference.resize(chunk.maximumBlockSize);
     reset();
 }
 void Engine::reset() noexcept
 {
     auto& s = *impl;
-    inputPeak = outputPeak = 0;
+    inputPeak = outputPeak = driveLevel = reduction = 0;
     s.initial = true;
+    s.pristine = true;
     s.drive.reset(); s.iron.reset(); s.raw.reset(); s.trimmed.reset();
     s.peaks = {};
     for (int c = 0; c < 2; ++c)
@@ -269,22 +317,56 @@ void Engine::reset() noexcept
     for (int j = 0; j < 3; ++j)
         for (auto& f : s.hp[j]) { f = {}; f.prepare(s.rate, float(30 + j*10)); }
     s.low = {}; s.high = {}; s.comp = {}; s.image = {};
-    s.low.prepare(s.rate, {30, 50, 70, 90});
-    s.high.prepare(s.rate, {8000, 12000, 16000, 20000});
+    // Fit to the three supplied graph samples per switch position.
+    s.low.prepare(s.rate, {118.17f,188.10f,304.09f,558.58f}, {1.897f,1.913f,1.723f,1.834f});
+    s.high.prepare(s.rate, {2654,3917,4875,5754}, {1.868f,1.757f,1.911f,1.926f});
     s.image.k = Pole::coefficient(s.rate, 180);
     s.comp.hf.prepare(s.rate, .001, .08);
     s.comp.lmc.prepare(s.rate, .0002, .12);
 }
 void Engine::process(Block block) noexcept
 {
+    process(block,false,false);
+}
+void Engine::process(Block block, bool hasReturn, bool hasSend) noexcept
+{
     auto& s = *impl;
     float inMax = 0, outMax = 0;
     Pair hot{}, live{};
     s.drive.activity = s.comp.reduction = 0;
     if (s.reference.empty()) return;
-    s.update(*this);
+    s.update(*this,hasReturn);
     const int source = int(s.meter()), requested = int(s.routing());
-    const bool showInput = source == 1 || (source == 0 && s.bypass() != 0);
+    // Only skip known-zero state. Never truncate a filter tail or skip a return.
+    if (s.pristine && !s.ramping && !hasReturn && !hasSend && !slot
+        && requested == s.route && s.drive.noise.getCurrentValue() == 0)
+    {
+        const auto silent = [&](int c)
+        {
+            auto* p = block.getChannelPointer(c);
+            return std::all_of(p, p + block.getNumSamples(), [](float v){ return v == 0; });
+        };
+        if (block.getNumSamples() == 0 || (silent(0) && silent(1))) return;
+    }
+    s.pristine = false;
+    const bool showInput = source == 1;
+    if (showInput != s.meteringInput)
+    {
+        s.meteringInput = showInput;
+        s.peaks = {};
+        s.hold[0] = s.hold[1] = 0;
+    }
+    const int holdSamples = int(3*s.rate);
+    auto meter = [&](int c, float v)
+    {
+        live[c] = std::max(live[c], v);
+        if (v >= s.peaks[c] || s.hold[c] <= 0)
+        {
+            s.peaks[c] = v;
+            s.hold[c] = holdSamples;
+        }
+        --s.hold[c];
+    };
     for (size_t start = 0; start < block.getNumSamples(); start += s.reference.size())
     {
         const auto n = std::min(s.reference.size(), block.getNumSamples() - start);
@@ -294,7 +376,8 @@ void Engine::process(Block block) noexcept
         for (size_t i = 0; i < n; ++i)
         {
             const Pair x{l[i], r[i]};
-            s.inputTap[i] = x;
+            if (showInput)
+                for (int c = 0; c < 2; ++c) meter(c, std::abs(x[c]));
             inMax = std::max(inMax, peak(x));
             const float g = s.trim.getNextValue();
             const Pair t{x[0]*g, x[1]*g};
@@ -314,13 +397,23 @@ void Engine::process(Block block) noexcept
             }
             l[i] = y[0]; r[i] = y[1];
         }
-        s.drive.process(b);
+        auto main = b.getSubsetChannelBlock(0,2);
+        s.drive.process(main);
         for (size_t i = 0; i < n; ++i)
         {
-            const auto y = s.middle({l[i], r[i]}, *this, requested, offline);
+            // JUCE overlays auxiliary input and output on the same channels.
+            Pair returned{}, send{};
+            if (hasReturn) returned = {b.getSample(2,i), b.getSample(3,i)};
+            const auto y = s.middle({l[i], r[i]}, *this, requested, offline,
+                                    hasReturn ? &returned : nullptr, hasSend ? &send : nullptr);
+            if (hasSend)
+            {
+                b.setSample(2,i,send[0]);
+                b.setSample(3,i,send[1]);
+            }
             l[i] = y[0]; r[i] = y[1];
         }
-        s.iron.process(b);
+        s.iron.process(main);
         for (size_t i = 0; i < n; ++i)
         {
             const float g = s.out.getNextValue() * s.processed.getNextValue();
@@ -329,26 +422,19 @@ void Engine::process(Block block) noexcept
                 auto& x = b.getChannelPointer(c)[i];
                 x = x*g + s.reference[i][c];
                 outMax = std::max(outMax, std::abs(x));
-                const float v = std::abs(showInput ? s.inputTap[i][c] : x);
-                live[c] = std::max(live[c], v);
-                if (v >= s.peaks[c] || s.hold[c] <= 0)
-                {
-                    s.peaks[c] = v;
-                    s.hold[c] = int(3*s.rate);
-                }
-                --s.hold[c];
+                if (!showInput) meter(c, std::abs(x));
             }
         }
     }
     inputPeak.store(inMax, std::memory_order_relaxed);
-    driveLevel = s.drive.activity;
-    reduction = s.comp.reduction;
+    driveLevel.store(std::sqrt(s.drive.activity), std::memory_order_relaxed);
+    reduction.store(s.comp.reduction, std::memory_order_relaxed);
     outputPeak.store(outMax, std::memory_order_relaxed);
     for (int c = 0; c < 2; ++c)
     {
         heldPeak[c].store(s.peaks[c], std::memory_order_relaxed);
-        level[c] = live[c];
-        overload[c].store(float(hot[c] > gain(27-18)), std::memory_order_relaxed);
+        level[c].store(live[c], std::memory_order_relaxed);
+        overload[c].store(float(hot[c] > gain(27-calibration)), std::memory_order_relaxed);
     }
 }
 }

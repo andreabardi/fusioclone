@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "HoldButton.h"
+#include "FactoryPresets.h"
 
 namespace fusioclone
 {
@@ -7,6 +8,12 @@ namespace
 {
 using namespace juce;
 const Colour amber(0xffffbf63), blue(0xff79c9ff), red(0xffff6858), ink(0xff19191d);
+
+struct ThresholdSlider final : Slider
+{
+    double proportionOfLengthToValue(double p) override { return Slider::proportionOfLengthToValue(1-p); }
+    double valueToProportionOfLength(double v) override { return 1-Slider::valueToProportionOfLength(v); }
+};
 
 struct RackStyle final : LookAndFeel_V4
 {
@@ -78,14 +85,15 @@ struct Panel final : Component, private Timer
         void mouseDown(const MouseEvent& e) override { select(e.mods.isPopupMenu()); }
     };
     OwnedArray<Picker> targets;
-    String status = "User preset";
+    ComboBox factory;
     float levels[2]{}, hot[2]{}, drive{}, compression{};
     float input{}, output{};
 
     float raw(const char* id) const { return p.parameters.getRawParameterValue(id)->load(); }
-    void set(const char* id, int value)
+    void set(const char* id, float value)
     {
         auto* param = p.parameters.getParameter(id);
+        if (raw(id)==value) return;
         param->beginChangeGesture();
         param->setValueNotifyingHost(param->convertTo0to1(float(value)));
         param->endChangeGesture();
@@ -113,7 +121,7 @@ struct Panel final : Component, private Timer
     }
     Slider* knob(const char* id, int x, int y, int size, uint32 colour)
     {
-        auto* s = knobs.add(new Slider);
+        auto* s = knobs.add(String(id)=="hf_comp_threshold_db" ? new ThresholdSlider : new Slider);
         s->setComponentID(id);
         auto* param = p.parameters.getParameter(id);
         s->setTitle(param->name);
@@ -130,17 +138,58 @@ struct Panel final : Component, private Timer
             s->textFromValueFunction = [id](double v)
             {
                 String key(id);
-                return String(v,key=="drive_density" || key=="stereo_width" || key=="ui_panel_brightness" ? 2 : 1)
-                    + (key.endsWith("_db") ? " dB" : key.endsWith("_pct") ? "%" : key.endsWith("_khz") ? " kHz" : "");
+                return String(v,key=="drive_density" || key=="ui_panel_brightness" ? 2 : 1)
+                    + (key.endsWith("_db") || key=="stereo_width" ? " dB" : key.endsWith("_pct") ? "%" : key.endsWith("_khz") ? " kHz" : "");
             };
             s->updateText();
         }
         return s;
     }
+    void recall(const FactoryPreset& f)
+    {
+        set("hpf_freq_hz",f.hpf50 ? 3 : 0);
+        set("drive_amount",f.drive ? f.drive : 1);
+        set("drive_density",f.density);
+        set("drive_enabled",f.drive>0);
+        set("analog_noise_enabled",0);
+        set("violet_lf_freq_hz",float(f.low));
+        set("violet_hf_freq_khz",float(f.high));
+        set("violet_lf_gain_db",f.bass);
+        set("violet_hf_gain_db",f.treble);
+        set("violet_eq_enabled",f.bass!=0 || f.treble!=0);
+        set("hf_comp_listen",0);
+        set("hf_comp_mode",0);
+        set("hf_comp_xover_khz",f.crossover ? f.crossover : 15);
+        set("hf_comp_threshold_db",f.threshold);
+        set("hf_comp_enabled",f.crossover>0);
+        set("stereo_width",f.width);
+        set("stereo_space_db",f.space);
+        set("stereo_img_enabled",f.width!=0 || f.space!=0);
+        set("transformer_enabled",f.iron);
+        factory.setSelectedId(0,dontSendNotification);
+        factory.setTextWhenNothingSelected(f.name);
+    }
+
     explicit Panel(PluginProcessor& processor) : p(processor)
     {
         setLookAndFeel(&style);
         setSize(1440,366);
+        factory.setComponentID("factory");
+        factory.setTitle("Factory presets");
+        factory.setTextWhenNothingSelected("Factory presets");
+        factory.setBounds(162,8,226,32);
+        String group;
+        int index=0;
+        for (auto& f : factoryPresets)
+        {
+            if (group!=f.group) factory.addSectionHeading(group=f.group);
+            factory.addItem(f.name,++index);
+        }
+        factory.onChange=[this]{
+            const auto i=factory.getSelectedId();
+            if (i>0 && i<=int(std::size(factoryPresets))) recall(factoryPresets[i-1]);
+        };
+        addAndMakeVisible(factory);
         button("LOAD",396,8,76,[this]{ file(false); });
         button("SAVE AS",478,8,86,[this]{ file(true); });
         learn=button("MIDI LEARN",1040,8,104,[this]{
@@ -187,7 +236,7 @@ struct Panel final : Component, private Timer
         ins->setComponentID("slot");
         ins->duration=2000;
         ins->longPress=[this]{ set("insert_routing",int(raw("insert_routing"))^2); };
-        ins->setTooltip("Internal slot / Hold 2 seconds for Mid-Side");
+        ins->setTooltip("Use Insert Return / Hold 2 seconds for Mid-Side");
         button("PRE EQ",1200,250,68,[this]{ set("insert_routing",int(raw("insert_routing"))^1); })->setComponentID("pre");
         auto* by=button("BYPASS",1290,250,82,[this]{ set("bypass_mode",raw("bypass_mode") ? 0 : white ? 2 : 1); });
         by->setComponentID("bypass_mode");
@@ -208,7 +257,9 @@ struct Panel final : Component, private Timer
             auto id=control->getComponentID();
             if (id.isEmpty()) continue;
             if (id=="pre") id="insert_routing";
-            const int index=id=="slot" ? p.insertTarget : p.parameters.getParameter(id)->getParameterIndex();
+            auto* param=p.parameters.getParameter(id);
+            if (!param && id!="slot") continue;
+            const int index=param ? param->getParameterIndex() : p.insertTarget;
             auto* area=targets.add(new Picker);
             area->control=control;
             area->setComponentID("pick:"+id);
@@ -245,10 +296,10 @@ struct Panel final : Component, private Timer
                 if (save && !f.hasFileExtension("fusion"))
                 {
                     f=f.withFileExtension("fusion");
-                    if (f.exists()) { self->status="File exists. Select it to replace."; return; }
+                    if (f.exists()) { self->factory.setTextWhenNothingSelected("File already exists"); return; }
                 }
                 const bool ok=save ? self->p.savePreset(f) : self->p.loadPreset(f);
-                self->status=ok ? f.getFileNameWithoutExtension() : save ? "Save failed. Check folder." : "Invalid preset. Choose another.";
+                self->factory.setTextWhenNothingSelected(ok ? f.getFileNameWithoutExtension() : save ? "Save failed. Check folder." : "Invalid preset. Try another.");
             });
     }
     String targetName(int i) const
@@ -330,7 +381,6 @@ struct Panel final : Component, private Timer
             g.drawText(text,x-w/2,y-10,w,20,Justification::centred);
         };
         label("FUSIOCLONE",85,24,150,20);
-        label(status,276,24,220,15);
         const int target=p.learning;
         if (picking) label("Click a control to learn  /  Right-click to unmap",800,24,450,16,amber);
         else if (target>=0) label("Send a MIDI CC: "+targetName(target),800,24,450,16,amber);
@@ -374,7 +424,8 @@ struct Panel final : Component, private Timer
             }
             label("STEREO I/O",1090,111,450,21);
             label("Host input and output  /  2 channels",1090,152,480,17);
-            label(p.engine.slot ? "Internal insert connected" : "Internal insert empty",1090,185,470,17);
+            label(String("Send: ")+(p.getTotalNumOutputChannels()==4 ? "enabled" : "off")
+                  +"    Return: "+(p.getTotalNumInputChannels()==4 ? "enabled" : "off"),1090,185,470,17);
             label("Rear sockets are for reference only.",1090,226,480,15);
             return;
         }
@@ -397,18 +448,18 @@ struct Panel final : Component, private Timer
             g.fillEllipse(float(x-5),float(y-5),10,10);
         };
         lamp(108,89,hot[0]>.1f); lamp(164,89,hot[1]>.1f); label("O/L",136,89,35);
-        lamp(296,90,drive*.5f*raw("drive_enabled"));
+        lamp(296,90,raw("drive_enabled")*(drive>.02f ? 1.f : drive>=.005f ? .7f : drive>=.002f ? .3f : 0.f));
         lamp(731,90,compression*2*raw("hf_comp_enabled"));
         g.setColour(ink); g.fillRect(1283,65,96,173);
         const int src=int(raw("meter_source_mode"));
-        label(src==1 || (!src && raw("bypass_mode")) ? "IN  dBu" : "OUT  dBu",1331,77);
+        label(src==1 || (!src && raw("bypass_mode")==1) ? "IN  dBu" : "OUT  dBu",1331,77);
         for (int j=0;j<16;++j)
         {
             int db=24-3*j,y=91+9*j;
             if (!(j%2)) label(String(db),1331,y+3,26,10);
             for (int c:{0,1})
             {
-                auto dbu=[](float v){ return 18+Decibels::gainToDecibels(v); };
+                auto dbu=[](float v){ return calibration+Decibels::gainToDecibels(v); };
                 const auto colour=db>18 ? red : db>9 ? amber : Colours::lightgreen;
                 const float held=dbu(p.engine.heldPeak[c]);
                 g.setColour(dbu(levels[c])>=db || (held>=db && (j==0 || held<db+3)) ? colour : colour.withAlpha(.13f));

@@ -11,6 +11,8 @@ across both channels. A zero-length block reports zero.
 
 - **SAVE AS** writes a `.fusion` file. **LOAD** recalls parameters and Insert IN.
   MIDI assignments stay with the host session when you change presets.
+- **Factory presets** recalls [21 coloration recipes and Neutral](docs/SuggestedColoration.md).
+  Trims, bypass, insert and quality stay unchanged. Set bypass to Off to audition.
 - Route MIDI to the effect, select **MIDI LEARN**, click any of the 27 parameters
   or Insert IN and move a controller. Each channel/CC pair controls one target.
   Use **CANCEL** while waiting or **MIDI LEARN** then right-click a control to unmap it.
@@ -24,7 +26,7 @@ across both channels. A zero-length block reports zero.
   in series. Disable host bypass and set rack BYPASS to Off. With a steady tone
   and default settings, turn Output Trim to -12 dB. The header's sampled OUT
   peak should drop 12 dB relative to IN. Check for parallel dry paths if the
-  downstream signal stays unchanged. INSERT alone has no effect with an empty slot.
+  downstream signal stays unchanged. See [VST3 insert wiring](docs/SignalRouting.md#vst3-wiring).
 - Optional Windows Release binary test: `python tests/VstAudio.py` with NumPy
   and Pedalboard installed. It exercises trims and five effect switches in a host.
   Oversampling changes apply at the next audio preparation.
@@ -45,7 +47,7 @@ Find both targets under `build/Fusioclone_artefacts/Release/` in `VST3/` and `St
 
 The panel suite checks preset recall, MIDI assignments, holds and rendering.
 Set `$env:FUSIOCLONE_CAPTURE='1'` before CTest to save PNGs in `build/`.
-The stress suite exercises 44.1/48/96 kHz, 32/128/1024 samples and 2x/4x/8x.
+The stress suite exercises 44.1/48/88.2/96/192 kHz, 32/128/1024 samples and 2x/4x/8x.
 Each configuration runs 256 switches covering all 32 combinations of five modules.
 Mean callback time measures throughput; it cannot guarantee glitch-free playback.
 
@@ -115,9 +117,9 @@ the zero-latency target in §3.3.
 
 | Mode | Delay (samples) | Selected aliases (dBc) |
 |---|---:|---:|
-| Eco 2× | 98 | -27.86 |
-| HQ 4× | 122 | -99.29 |
-| Ultra 8× | 130 | -93.95 |
+| Eco 2× | 72 | -53.71 |
+| HQ 4× | 92 | -116.86 |
+| Ultra 8× | 100 | -109.02 |
 
 Windows x64 Release, 48 kHz, 11 kHz sine at 0.8 peak, Drive 11, Density 1,
 noise off. The test sums power at the folded third, fifth, seventh and ninth
@@ -129,8 +131,10 @@ The suite also exercises rapid automation and block sizes from 1 to 513 at
 native allocations and lock contention still need profiling.
 
 - Drive, compressor timing, Space and Transformer are provisional models pending hardware measurements.
-- Overload uses +18 dBu at 0 dBFS (§2.1), triggering above +9 dBFS after input trim. Confirm calibration against hardware.
+- Model 2 uses +22 dBu for a full-scale sine. O/L triggers above +5 dBFS after input trim.
+- Run `python tests/HardwareModel.py` with NumPy and Pedalboard after the Windows Release build.
+  See [calibration and compatibility](docs/Model2.md) before opening older sessions.
 - `Engine::slot` accepts a zero-latency stereo callback installed while stopped.
-  `insertIn` defaults off and responds to INSERT and MIDI. The shipped targets leave the slot empty;
-  Appendix A exposes routing only. External send/return buses are absent.
-- HF Listen is suppressed when the host signals offline rendering. Disable it for real-time prints.
+  `insertIn` defaults off and responds to INSERT and MIDI. An enabled VST3
+  Insert Return takes precedence over that callback. A silent return mutes the inserted path.
+- HF Listen solos the compressed high band. The three-pole detector has unity sensitivity at X-Over. Listen is suppressed when the host signals offline rendering. Disable it for real-time prints.

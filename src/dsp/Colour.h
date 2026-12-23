@@ -52,7 +52,14 @@ struct Colour : DspStage
     virtual void shape(Block) noexcept = 0;
     void prepare(const juce::dsp::ProcessSpec& spec) override
     {
-        os = std::make_unique<OS>(2, quality + 1, OS::filterHalfBandFIREquiripple, true, true);
+        os = std::make_unique<OS>(2);
+        os->clearOversamplingStages();
+        os->setUsingIntegerLatency(true);
+        // Keep the 20 kHz passband; use the wider guard band at higher rates.
+        const auto width = float(std::clamp(.5 - 20000/spec.sampleRate, .05, .18));
+        for (int j=0; j<=quality; ++j)
+            os->addOversamplingStage(OS::filterHalfBandFIREquiripple,
+                j ? .18f : width, -96.f, j ? .18f : width, -90.f);
         os->initProcessing(spec.maximumBlockSize);
         delay.ring.resize(juce::roundToInt(os->getLatencyInSamples()));
         dry.setSize(2, int(spec.maximumBlockSize));
@@ -92,32 +99,62 @@ struct Colour : DspStage
 struct VintageDrive final : Colour
 {
     Ramp drive, density, noise;
-    float activity{};
+    float activity{}, noiseScale{};
     uint32_t seed{};
     void prepare(const juce::dsp::ProcessSpec& spec) override
     {
         Colour::prepare(spec);
+        // Uniform noise, two-sided bandwidth correction for the 20 kHz measurement.
+        noiseScale = gain(-75-calibration)*float(std::sqrt(1.5*spec.sampleRate*os->getOversamplingFactor()/40000));
         for (auto* p : {&drive, &density, &noise}) p->reset(spec.sampleRate * os->getOversamplingFactor(), .02);
     }
     void reset() noexcept override { Colour::reset(); seed = 42; }
     void shape(Block b) noexcept override
     {
-        for (size_t i = 0; i < b.getNumSamples(); ++i)
+        const auto count = b.getNumSamples();
+        // Check after upsampling so the FIR tail, DC blocker and both delays still run.
+        if (!noise.isSmoothing() && noise.getCurrentValue() == 0
+            && !drive.isSmoothing() && !density.isSmoothing())
         {
+            const auto silent = [&](int c)
+            {
+                auto* p = b.getChannelPointer(c);
+                return std::all_of(p, p + count, [](float v){ return v == 0; });
+            };
+            if (silent(0) && silent(1)) return;
+        }
+        size_t i = 0;
+        while (i < count)
+        {
+            const bool moving = drive.isSmoothing() || density.isSmoothing() || noise.isSmoothing();
             const float a = (drive.getNextValue() - 1) * .1f;
             const float d = density.getNextValue();
-            const float k = .2f + 4 * a;
-            const float hiss = noise.getNextValue() * .00012f / (1 + a + d);
+            // Density adds small-signal gain while the saturated branch rounds peaks.
+            const float middle = 4*d*(1-d);
+            const float k = .06f + (1.65f + 1.5f*middle)*a*(1+(1-a)*middle);
+            const float even = .34f*(1-d)*(1-d) + .065f*middle;
+            const float expansion = .10f*(1-d);
+            const float makeup = 1+.35f*d;
+            const float inverseK = 1/k;
+            const float hiss = noise.getNextValue()*noiseScale*2/(1+a+d);
+            const size_t end = moving ? i+1 : count;
+            for (; i < end; ++i)
             for (int c = 0; c < 2; ++c)
             {
                 auto& x = b.getChannelPointer(c)[i];
-                activity = std::max(activity, std::abs(k * x));
                 const float t = std::tanh(k * x);
-                // Low density: asymmetric expansion. High density: odd soft limiting.
-                const float expanded = x * (1 + .12f * t * t) + .16f * t * t / k;
-                const float limited = t * (1 + .02f * k * k) / k;
-                seed = 1664525u * seed + 1013904223u;
-                x = std::lerp(expanded, limited, d) + hiss * (float(seed) / 2147483648.f - 1);
+                const float expanded = x*(1+expansion*t*t);
+                // Estimate generated H2/H3 from the waveshaper, never from input harmonics.
+                const float h2 = .5f*even*t;
+                // Include progressive flattening at high excitation in the LED estimate.
+                const float h3 = .25f*(expansion*(1-d)-d/3)*t*t*(1+d*t*t);
+                activity = std::max(activity,h2*h2+h3*h3);
+                x = makeup*(std::lerp(expanded,t*inverseK,d) + even*x*t);
+                if (hiss > 0)
+                {
+                    seed = 1664525u * seed + 1013904223u;
+                    x += hiss * (float(seed) / 2147483648.f - 1);
+                }
             }
         }
     }
@@ -126,7 +163,8 @@ struct VintageDrive final : Colour
 struct Transformer final : Colour
 {
     Pole bass[2], phase[2], roll[2];
-    float bassK{}, phaseK{}, decay{}, envelope{};
+    float bassK{}, phaseK{}, decay{}, radians{};
+    Pair envelope{};
     double rate{};
     void prepare(const juce::dsp::ProcessSpec& spec) override
     {
@@ -135,29 +173,27 @@ struct Transformer final : Colour
         bassK = Pole::coefficient(rate, 180);
         phaseK = Pole::coefficient(rate, 40000);
         decay = float(std::exp(-1 / (.08 * rate)));
+        radians = float(juce::MathConstants<double>::pi/rate);
     }
     void reset() noexcept override
     {
         Colour::reset();
-        envelope = 0;
+        envelope = {};
         for (int c = 0; c < 2; ++c) bass[c] = phase[c] = roll[c] = {};
     }
     void shape(Block b) noexcept override
     {
         for (size_t i = 0; i < b.getNumSamples(); ++i)
         {
-            Pair low;
-            envelope *= decay;
-            for (int c = 0; c < 2; ++c)
-            {
-                low[c] = bass[c].low(b.getChannelPointer(c)[i], bassK);
-                envelope = std::max(envelope, std::abs(low[c]));
-            }
-            const float cutoff = Pole::coefficient(rate, 2 + 13 * std::min(1.f, envelope));
             for (int c = 0; c < 2; ++c)
             {
                 auto& x = b.getChannelPointer(c)[i];
-                x += std::tanh(.45f * low[c]) / .45f - low[c];
+                const float low = bass[c].low(x,bassK);
+                envelope[c] = std::max(envelope[c]*decay,std::abs(low));
+                // Small-angle approximation for the 2–22 Hz pole.
+                const float w = radians*(2+20*std::min(1.f,envelope[c]));
+                const float cutoff = w/(1+w);
+                x += std::tanh(.45f * low) / .45f - low;
                 x -= roll[c].low(x, cutoff);
                 x = 2 * phase[c].low(x, phaseK) - x;
             }

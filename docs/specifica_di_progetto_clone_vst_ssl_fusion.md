@@ -215,13 +215,13 @@ Contratto APVTS fornito dal committente, 22 dicembre 2026. Per revisioni basate 
 | `violet_hf_gain_db` | AudioParameterFloat | -9.0 .. +9.0 dB | 0.0 | Step 0.1 | SmoothedValue (20 ms), shelving fase minima |
 | `hf_comp_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
 | `hf_comp_mode` | AudioParameterChoice | HF Comp, Stereo LMC | HF Comp | Discrete | Esplicito per DAW (evita ambiguità del tasto 5s) |
-| `hf_comp_threshold_db` | AudioParameterFloat | -24.0 .. +12.0 dB | 0.0 | Step 0.1 | SmoothedValue |
+| `hf_comp_threshold_db` | AudioParameterFloat | -10.0 .. +10.0 dB | 0.0 | Step 0.1 | Clockwise decreases threshold |
 | `hf_comp_xover_khz` | AudioParameterFloat | 3.0 .. 20.0 kHz | 15.0 | Skew 0.5 | Attivo in modalità HF Comp |
 | `lmc_wet_dry_pct` | AudioParameterFloat | 0.0 .. 100.0 % | 50.0 | Step 0.5 | Attivo in modalità Stereo LMC (parallelo) |
 | `hf_comp_listen` | AudioParameterBool | false, true | false | Discrete | Solo monitoraggio banda/sidechain (no print se non richiesto) |
 | `stereo_img_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle |
-| `stereo_width` | AudioParameterFloat | 0.0 .. 2.0 (1.0 = unity) | 1.0 | Linear | Matrice M/S con SmoothedValue |
-| `stereo_space_db` | AudioParameterFloat | -6.0 .. +6.0 dB | 0.0 | Step 0.1 | Shelf/tilt sul ramo Side |
+| `stereo_width` | AudioParameterFloat | -6.0 .. +6.0 dB | 0.0 | Step 0.1 | Side gain |
+| `stereo_space_db` | AudioParameterFloat | -12.0 .. +12.0 dB | 0.0 | Step 0.1 | Side shelf at 180 Hz |
 | `transformer_enabled` | AudioParameterBool | false, true | false | Discrete | Crossfade su toggle + oversampling dedicato |
 | `insert_routing` | AudioParameterChoice | Standard, Pre-EQ, M/S, M/S Pre-EQ | Standard | Discrete | Allineato a `docs/ssl_inserts.jpg`; PDC centralizzata |
 | `oversampling_mode` | AudioParameterChoice | Eco (2x), HQ (4x), Ultra (8x) | HQ (4x) | Discrete | Aggiorna setLatencySamples in prepareToPlay |

@@ -38,13 +38,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     continuous("violet_hf_gain_db", "High Gain (dB)", -9, 9, 0, 0.1f);
     toggle("hf_comp_enabled", "HF Compressor In");
     choice("hf_comp_mode", "Compressor Mode", { "HF Comp", "Stereo LMC" }, 0);
-    continuous("hf_comp_threshold_db", "Threshold (dB)", -24, 12, 0, 0.1f);
+    continuous("hf_comp_threshold_db", "Threshold (dB)", -10, 10, 0, 0.1f);
     continuous("hf_comp_xover_khz", "X-Over (kHz)", 3, 20, 15, 0, 0.5f);
     continuous("lmc_wet_dry_pct", "LMC Wet/Dry (%)", 0, 100, 50, 0.5f);
     toggle("hf_comp_listen", "HF Compressor Listen");
     toggle("stereo_img_enabled", "Stereo Image In");
-    continuous("stereo_width", "Width", 0, 2, 1);
-    continuous("stereo_space_db", "Space (dB)", -6, 6, 0, 0.1f);
+    continuous("stereo_width", "Width", -6, 6, 0, 0.1f);
+    continuous("stereo_space_db", "Space (dB)", -12, 12, 0, 0.1f);
     toggle("transformer_enabled", "Transformer In");
     choice("insert_routing", "Insert Routing", { "Standard", "Pre-EQ", "M/S", "M/S Pre-EQ" }, 0);
     choice("oversampling_mode", "Oversampling", { "Eco (2x)", "HQ (4x)", "Ultra (8x)" }, 1);
