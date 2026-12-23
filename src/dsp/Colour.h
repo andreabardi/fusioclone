@@ -99,6 +99,8 @@ struct Colour : DspStage
 struct VintageDrive final : Colour
 {
     Ramp drive, density, noise;
+    // Positive gain targets: equal dB increments throughout the 20 ms fade.
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> makeupGain{1.f};
     float activity{}, noiseScale{};
     uint32_t seed{};
     void prepare(const juce::dsp::ProcessSpec& spec) override
@@ -106,7 +108,9 @@ struct VintageDrive final : Colour
         Colour::prepare(spec);
         // Uniform noise, two-sided bandwidth correction for the 20 kHz measurement.
         noiseScale = gain(-75-calibration)*float(std::sqrt(1.5*spec.sampleRate*os->getOversamplingFactor()/40000));
-        for (auto* p : {&drive, &density, &noise}) p->reset(spec.sampleRate * os->getOversamplingFactor(), .02);
+        const auto rate = spec.sampleRate * os->getOversamplingFactor();
+        for (auto* p : {&drive, &density, &noise}) p->reset(rate, .02);
+        makeupGain.reset(rate, .02);
     }
     void reset() noexcept override { Colour::reset(); seed = 42; }
     void shape(Block b) noexcept override
@@ -114,7 +118,7 @@ struct VintageDrive final : Colour
         const auto count = b.getNumSamples();
         // Check after upsampling so the FIR tail, DC blocker and both delays still run.
         if (!noise.isSmoothing() && noise.getCurrentValue() == 0
-            && !drive.isSmoothing() && !density.isSmoothing())
+            && !drive.isSmoothing() && !density.isSmoothing() && !makeupGain.isSmoothing())
         {
             const auto silent = [&](int c)
             {
@@ -126,7 +130,7 @@ struct VintageDrive final : Colour
         size_t i = 0;
         while (i < count)
         {
-            const bool moving = drive.isSmoothing() || density.isSmoothing() || noise.isSmoothing();
+            const bool moving = drive.isSmoothing() || density.isSmoothing() || noise.isSmoothing() || makeupGain.isSmoothing();
             const float a = (drive.getNextValue() - 1) * .1f;
             const float d = density.getNextValue();
             // Density adds small-signal gain while the saturated branch rounds peaks.
@@ -137,7 +141,7 @@ struct VintageDrive final : Colour
             // Emphasise asymmetry at mix levels, taper it on saturated transients.
             const float presence = .13f*a*(1-d*d);
             const float expansion = .10f*(1-d);
-            const float makeup = 1+.35f*d;
+            const float makeup = (1+.35f*d)*makeupGain.getNextValue();
             const float inverseK = 1/k;
             const float hiss = noise.getNextValue()*noiseScale*2/(1+a+d);
             const size_t end = moving ? i+1 : count;

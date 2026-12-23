@@ -49,6 +49,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     choice("insert_routing", "Insert Routing", { "Standard", "Pre-EQ", "M/S", "M/S Pre-EQ" }, 0);
     choice("oversampling_mode", "Oversampling", { "Eco (2x)", "HQ (4x)", "Ultra (8x)" }, 1);
     continuous("ui_panel_brightness", "Panel Brightness", 0.2f, 1, 0.85f);
+    continuous("drive_makeup_db", "Drive Makeup (dB)", -6, 6, 0, 0.1f);
     return layout;
 }
 }

@@ -104,6 +104,26 @@ void driveTests()
     }
     p.reset();
     check(error(run(p, Signal(1024)), Signal(1024)) == 0, "noise default");
+    const auto baseline = bin(run(p, tone(1000)), 1000);
+    set(p, "drive_makeup_db", 3.3f);
+    const auto boosted = bin(run(p, tone(1000)), 1000);
+    check(std::abs(20*std::log10(boosted/baseline)-3.3)<.03, "Drive makeup in dB");
+    set(p, "drive_makeup_db", -6);
+    run(p, tone(1000));
+    const auto quiet = run(p, tone(1000));
+    set(p, "drive_makeup_db", 6);
+    const auto sweep = run(p, tone(1000), 64);
+    const auto energy = [](const Signal& signal, int centre) {
+        double sum = 0;
+        for (int i=centre-24; i<centre+24; ++i) sum += signal[i][0]*signal[i][0];
+        return sum;
+    };
+    // Makeup follows Drive upsampling: only downsampling and the second
+    // colour stage remain between the ramp and the output.
+    const int mid = 480 + 3*p.getLatencySamples()/4;
+    check(std::abs(10*std::log10(energy(sweep,mid)/energy(quiet,mid))-6)<.25,
+          "Drive makeup halfway after 10 ms");
+    set(p, "drive_makeup_db", 0);
     set(p, "analog_noise_enabled", 1);
     check(error(run(p, Signal(2048)), Signal(2048)) > 0, "noise enabled");
 }
@@ -380,12 +400,15 @@ void panelTests()
     p.bindings[0]=0;
     check(p.loadPreset(temp.getFile()) && p.engine.insertIn && p.getParameters()[0]->getValue()==1 && !p.bindings[0],"preset recall");
     auto legacy = p.parameters.copyState();
+    legacy.removeChild(legacy.getChildWithProperty("id","drive_makeup_db"),nullptr);
+    set(p,"drive_makeup_db",3.3f);
     legacy.removeProperty("model",nullptr);
     legacy.getChildWithProperty("id","stereo_width").setProperty("value",1,nullptr);
     legacy.getChildWithProperty("id","hf_comp_threshold_db").setProperty("value",-24,nullptr);
     temp.getFile().replaceWithText(legacy.toXmlString());
     check(p.loadPreset(temp.getFile()) && p.parameters.getRawParameterValue("stereo_width")->load()==0
-          && p.parameters.getRawParameterValue("hf_comp_threshold_db")->load()==-10,"legacy preset migration");
+          && p.parameters.getRawParameterValue("hf_comp_threshold_db")->load()==-10
+          && p.parameters.getRawParameterValue("drive_makeup_db")->load()==0,"legacy preset migration");
     temp.getFile().replaceWithText("<Fusioclone/>");
     check(!p.loadPreset(temp.getFile()) && p.engine.insertIn,"reject incomplete preset");
     p.setStateInformation(state.getData(),int(state.getSize()));
@@ -415,7 +438,7 @@ void panelTests()
     editor->setSize(1440,366);
     capture("front.png");
     auto* menu=dynamic_cast<juce::ComboBox*>(panel->findChildWithID("factory"));
-    check(menu && menu->getNumItems()==22,"factory menu");
+    check(menu && menu->getNumItems()==25,"factory menu");
     auto value=[&](const char* id){return p.parameters.getRawParameterValue(id)->load();};
     set(p,"input_trim_db",-3);
     auto probe=tone(15000,.67f);
@@ -423,10 +446,15 @@ void panelTests()
     for(size_t i=0;i<probe.size();++i)
         for(int c=0;c<2;++c) probe[i][c]+=bass[i][c];
     auto neutral=run(p,probe,64);
-    for (int i=2;i<=22;++i)
+    for (int i=2;i<=menu->getNumItems();++i)
     {
         menu->setSelectedId(i,juce::sendNotificationSync);
         check(value("input_trim_db")==-3 && value("hf_comp_listen")==0,"factory recall");
+        if (i>=23)
+            check(std::abs(value("drive_makeup_db")-3.6f)<.01f
+                  && std::abs(value("violet_lf_gain_db")-4.3f)<.01f
+                  && value("hf_comp_enabled")==float(i>=24)
+                  && value("transformer_enabled")==float(i==25),"demo recall");
         auto wet=run(p,probe,64);
         double delta=0;
         for(size_t n=4800;n<wet.size();++n) delta+=std::abs(wet[n][0]-neutral[n][0]);
@@ -436,6 +464,7 @@ void panelTests()
         if(i==19) check(value("hpf_freq_hz")==3 && value("transformer_enabled")==1,"lo-fi");
     }
     menu->setSelectedId(1,juce::sendNotificationSync);
+    check(std::abs(value("drive_makeup_db"))<.01f,"neutral makeup");
     check(std::abs(bin(run(p,probe,64),15000)-bin(neutral,15000))<.001,"neutral restore");
     set(p,"input_trim_db",0);
     auto click=[&](juce::Component* c)

@@ -1,1 +1,5 @@
 /build/
+/references/videoreference.mp4
+/references/soundReference.wav
+/references/loopdry.wav
+/tools/fusion_calibration/__pycache__/

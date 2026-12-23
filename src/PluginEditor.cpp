@@ -150,6 +150,7 @@ struct Panel final : Component, private Timer
         set("hpf_freq_hz",f.hpf50 ? 3 : 0);
         set("drive_amount",f.drive ? f.drive : 1);
         set("drive_density",f.density);
+        set("drive_makeup_db",f.makeup);
         set("drive_enabled",f.drive>0);
         set("analog_noise_enabled",0);
         set("violet_lf_freq_hz",float(f.low));

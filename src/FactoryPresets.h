@@ -13,6 +13,7 @@ struct FactoryPreset
     int high=1;
     float treble{}, crossover{}, threshold{}, width{}, space{};
     bool iron{}, hpf50{};
+    float makeup{};
 };
 
 inline constexpr FactoryPreset factoryPresets[] {
@@ -37,6 +38,9 @@ inline constexpr FactoryPreset factoryPresets[] {
     {"Full chain", "Vintage Lo-Fi", 9,.85f,1,0,1,-5,10,4,1,0,true,true},
     {"Full chain", "Warm and Punchy", 5,.5f,1,3,3,-3,8,-4,1,0,true},
     {"Full chain", "Bright and Airy", 2,.5f,3,1.5f,1,4.5f,16,4,1.5f},
-    {"Full chain", "Vintage Crunch", 10,.6f,3,-3,3,6,16,-4,-1,0,true}
+    {"Full chain", "Vintage Crunch", 10,.6f,3,-3,3,6,16,-4,-1,0,true},
+    {"Demo 180s", "Drums - Violet", 5.5f,.5f,1,4.3f,3,2.5f,0,0,0,0,false,false,3.6f},
+    {"Demo 180s", "Drums - HF", 5.5f,.5f,1,4.3f,3,2.5f,4,-2.5f,1,4,false,false,3.6f},
+    {"Demo 180s", "Drums - Iron", 5.5f,.5f,1,4.3f,3,2.5f,4,-2.5f,1,4,true,false,3.6f}
 };
 }

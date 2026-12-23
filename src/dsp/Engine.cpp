@@ -170,6 +170,7 @@ struct Engine::Impl
     Value input = bind("input_trim_db"), output = bind("output_trim_db"), bypass = bind("bypass_mode"),
           meter = bind("meter_source_mode"), hpf = bind("hpf_freq_hz"), quality = bind("oversampling_mode"),
           driveIn = bind("drive_enabled"), amount = bind("drive_amount"), density = bind("drive_density"),
+          driveMakeup = bind("drive_makeup_db"),
           noise = bind("analog_noise_enabled"), eqIn = bind("violet_eq_enabled"),
           lf = bind("violet_lf_freq_hz"), lg = bind("violet_lf_gain_db"),
           hf = bind("violet_hf_freq_khz"), hg = bind("violet_hf_gain_db"),
@@ -198,7 +199,7 @@ struct Engine::Impl
     void update(Engine& owner, bool hasReturn) noexcept
     {
         ramping = false;
-        auto set = [&](Ramp& r, float v, bool colour = false)
+        auto set = [&](auto& r, float v, bool colour = false)
         {
             if (initial)
             {
@@ -220,6 +221,7 @@ struct Engine::Impl
         set(processed, float(by == 0));
         set(drive.enabled, driveIn(), true); set(iron.enabled, ironIn(), true);
         set(drive.drive, amount(), true); set(drive.density, density(), true); set(drive.noise, noise(), true);
+        set(drive.makeupGain, gain(driveMakeup()), true);
         set(eq, eqIn()); set(low.level, gain(.5f*lg())); set(high.level, gain(.5f*hg()));
         const int filter = int(hpf()), bass = int(lf()), treble = int(hf());
         auto retarget = [&](Ramp (&group)[4], int index)

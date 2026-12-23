@@ -11,7 +11,8 @@ PluginProcessor::PluginProcessor()
                                       .withOutput("Insert Send", juce::AudioChannelSet::stereo(), false)),
       parameters(*this, nullptr, "Fusioclone", createParameterLayout())
 {
-    jassert(getParameters().size() == insertTarget);
+    // MIDI slot 27 remains Insert In. Drive Makeup is host-only.
+    jassert(getParameters().size() == insertTarget + 1);
     startTimerHz(60);
 }
 
@@ -103,13 +104,24 @@ static juce::ValueTree upgrade(juce::ValueTree tree)
         }
         tree.setProperty("model",2,nullptr);
     }
+    if (tree.hasType("Fusioclone") && int(tree["model"]) == 2)
+    {
+        if (!tree.getChildWithProperty("id", "drive_makeup_db").isValid())
+        {
+            juce::ValueTree makeup("PARAM");
+            makeup.setProperty("id", "drive_makeup_db", nullptr);
+            makeup.setProperty("value", 0.f, nullptr);
+            tree.appendChild(makeup, nullptr);
+        }
+        tree.setProperty("model", 3, nullptr);
+    }
     return tree;
 }
 
 juce::ValueTree PluginProcessor::snapshot()
 {
     auto tree = parameters.copyState();
-    tree.setProperty("model",2,nullptr);
+    tree.setProperty("model",3,nullptr);
     tree.setProperty("insertIn", engine.insertIn.load(), nullptr);
     return tree;
 }
@@ -131,7 +143,7 @@ bool PluginProcessor::loadPreset(const juce::File& file)
 {
     if (file.getSize() > 1024 * 1024) return false;
     auto tree = upgrade(juce::ValueTree::fromXml(file.loadFileAsString()));
-    if (!tree.hasType("Fusioclone") || tree.getNumChildren() != insertTarget) return false;
+    if (!tree.hasType("Fusioclone") || tree.getNumChildren() != getParameters().size()) return false;
     for (auto* p : getParameters())
     {
         auto* param = static_cast<juce::RangedAudioParameter*>(p);
